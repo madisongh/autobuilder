@@ -5,6 +5,7 @@ from random import SystemRandom
 
 import jinja2
 from buildbot.plugins import worker
+
 from autobuilder.workers.ec2 import MyEC2LatentWorker
 
 RNG = SystemRandom()
@@ -25,16 +26,24 @@ class AutobuilderWorker(worker.Worker):
 
 
 class EC2Params(object):
-    def __init__(self, instance_type, ami, secgroup_ids, keypair=None,
+    def __init__(self, ami: str|None=None, secgroup_ids: list[str]|None=None,
+                 ubuntu_ami_params: tuple[str, str] | None = None, keypair=None,
                  region=None, subnet=None, elastic_ip=None, tags=None,
                  scratchvol=False, scratchvol_params=None,
                  instance_profile_name=None, spot_instance=False,
                  max_spot_price=None, price_multiplier=None,
                  instance_types=None, build_wait_timeout=None,
                  subnets=None, missing_timeout=None):
-        self.instance_type = instance_type
+        if ami is None:
+            if ubuntu_ami_params is None:
+                raise ValueError("One of ami or ubuntu_ami_params must be specified")
+        elif ubuntu_ami_params is not None:
+            raise ValueError("Exactly one of ami or ubuntu_ami_params must be specified")
         self.instance_types = instance_types
+        # This will be fixed up later, if needed
+        self.instance_type = None
         self.ami = ami
+        self.ubuntu_ami_params = ubuntu_ami_params
         self.keypair = keypair
         self.region = region
         self.secgroup_ids = secgroup_ids
@@ -60,15 +69,8 @@ class EC2Params(object):
             if max_spot_price is None and price_multiplier is None:
                 raise ValueError('You must provide either max_spot_price, or '
                                  'price_multiplier, or both, to use spot instances')
-            if instance_type:
-                if instance_types:
-                    raise ValueError('Specify only one of instance_type, instance_types '
-                                     'for spot instances')
-                self.instance_types = [instance_type]
-                self.instance_type = None
-            else:
-                if not instance_types:
-                    raise ValueError('Missing instance_types for spot instance worker config')
+            if not instance_types:
+                raise ValueError('Missing instance_types for spot instance worker config')
             if subnet:
                 if subnets:
                     raise ValueError('Specify only one of subnet, subnets for spot instances')
@@ -77,12 +79,12 @@ class EC2Params(object):
             elif not subnets:
                 raise ValueError('Missing subnets for spot instance worker config')
         else:
-            if instance_types:
-                raise ValueError('instance_types only valid for spot instance worker configs')
+            if not instance_types or len(instance_types) > 1:
+                raise ValueError('Specify instance_types list of length 1 for non-spot-instance worker configs')
+            self.instance_type = instance_types[0]
+            self.instance_types = None
             if subnets:
                 raise ValueError('subnets only valid for spot instance worker configs')
-            if not instance_type:
-                raise ValueError('Invalid instance_type')
 
         self.max_spot_price = max_spot_price
         self.price_multiplier = price_multiplier
@@ -153,6 +155,7 @@ class AutobuilderEC2Worker(MyEC2LatentWorker):
         self.userdata_extra_context = userdata_dict
         super().__init__(name=name, password=password, max_builds=max_builds,
                          instance_type=ec2params.instance_type, ami=ec2params.ami,
+                         ubuntu_ami_params=ec2params.ubuntu_ami_params,
                          keypair_name=ec2params.keypair, instance_profile_name=ec2params.instance_profile_name,
                          security_group_ids=ec2params.secgroup_ids, region=ec2params.region,
                          subnet_id=ec2params.subnet, subnet_ids=ec2params.subnets,
