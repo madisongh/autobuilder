@@ -9,26 +9,31 @@ from twisted.python import log
 from autobuilder.abconfig import ABCFG_DICT
 
 
-def get_project_for_url(repo_urls, branch):
+def get_projects_for_url(repo_urls, branch) -> tuple[str | None, list[str]]:
     for abcfg, cfg in ABCFG_DICT.items():
         for repo_url in repo_urls:
             if repo_url in cfg.codebasemap:
                 reponame = cfg.codebasemap[repo_url]
+                result = []
                 for layer in cfg.layers:
                     if layer.reponame == reponame and branch in layer.branches:
                         log.msg('Found layer {} for repo {} and branch {}'.format(layer.name, reponame, branch))
-                        return repo_url, layer.name
-                log.msg("get_project_for_url: {}/{} not found in layers".format(reponame, branch))
+                        result.append(layer.name)
+                if result:
+                    return repo_url, result
+                log.msg("get_projects_for_url: {}/{} does not apply to layercheck builds".format(reponame, branch))
                 for distro in cfg.distros:
                     if distro.reponame == reponame and distro.branch == branch:
                         log.msg('Found distro {} for repo {} and branch {}'.format(distro.name, reponame, branch))
                         if distro.push_type:
                             log.msg('Distro {} wants pushes'.format(distro.name))
-                            return repo_url, distro.name
-                log.msg("get_project_for_url: {}/{} not found in distros".format(reponame, branch))
+                            result.append(distro.name)
+                if result:
+                    return repo_url, result
+                log.msg("get_projects_for_url: {}/{} not found in distro builds".format(reponame, branch))
             else:
-                log.msg("get_project_for_url: url {} not found".format(repo_url))
-    return None, None
+                log.msg("get_projects_for_url: url {} not found".format(repo_url))
+    return None, []
 
 
 def layer_pr_filter(change: Change) -> bool:
@@ -124,13 +129,15 @@ class AutobuilderGithubEventHandler(GitHubEventHandler):
             log.msg('Ignoring non-branch push (ref: {})'.format(ref))
             return [], 'git'
         branch = ref.split('/')[-1]
-        repo_url, project = get_project_for_url(repo_urls, branch)
-        if project is None:
+        repo_url, projects = get_projects_for_url(repo_urls, branch)
+        if not projects:
             return [], 'git'
 
         properties = self.extractProperties(payload)
-        changeset = self._process_change(payload, user, repo, repo_url, project,
-                                         event, properties)
+        changeset = []
+        for p in projects:
+            changeset += self._process_change(payload, user, repo, repo_url, p,
+                                              event, properties)
         for ch in changeset:
             ch['category'] = 'push'
 
@@ -182,7 +189,14 @@ class AutobuilderGithubEventHandler(GitHubEventHandler):
                 base['repo']['clone_url'],
                 base['repo']['git_url'],
                 base['repo']['ssh_url']]
-        repository, project = get_project_for_url(urls, basename)
+        repository, projects = get_projects_for_url(urls, basename)
+        if not projects:
+            log.msg("GitHub PR #{}, ignoring: no projects found".format(number))
+            return [], 'git'
+        if len(projects) > 1:
+            log.msg("GitHub PR #{}, ignoring: multiple matching projects found: {}".format(number,
+                                                                                           ', '.join(projects)))
+            return [], 'git'
         change = {
             'revision': payload['pull_request']['head']['sha'],
             'when_timestamp': dateparse(payload['pull_request']['created_at']),
@@ -190,7 +204,7 @@ class AutobuilderGithubEventHandler(GitHubEventHandler):
             'files': files,
             'revlink': payload['pull_request']['_links']['html']['href'],
             'repository': repository,
-            'project': project,
+            'project': projects[0],
             'category': 'pull',
             # TODO: Get author name based on login id using txgithub module
             'author': payload['sender']['login'],
