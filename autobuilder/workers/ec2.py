@@ -20,21 +20,38 @@ class MyEC2LatentWorker(worker.EC2LatentWorker):
     quarantine_timeout = quarantine_initial_timeout = 15 * 60
     quarantine_max_timeout = 24 * 60 * 60
 
-    def __init__(self, name, password, instance_type, ami=None,
-                 valid_ami_owners=None, valid_ami_location_regex=None,
-                 elastic_ip=None, identifier=None, secret_identifier=None,
-                 aws_id_file_path=None, user_data=None, region=None,
-                 keypair_name=None,
-                 security_name=None,
-                 spot_instance=False, max_spot_price=1.6, volumes=None,
-                 placement=None, price_multiplier=1.2, tags=None,
-                 product_description='Linux/UNIX',
-                 subnet_id=None, security_group_ids=None, instance_profile_name=None,
-                 block_device_map=None, session=None,
-                 instance_types=None,
-                 subnet_ids=None,
-                 **kwargs):
-
+    def __init__(self,
+                 name: str,
+                 password: str,
+                 instance_type: str,
+                 ami: str | None = None,
+                 valid_ami_owners: int | list[int] | tuple[int, ...] | None = None,
+                 valid_ami_location_regex: str | None = None,
+                 elastic_ip: str | None = None,
+                 identifier: str | None = None,
+                 secret_identifier: str | None = None,
+                 aws_id_file_path: str | None = None,
+                 user_data: str | None = None,
+                 region: str | None = None,
+                 keypair_name: str | None = None,
+                 security_name: str | None = None,
+                 spot_instance: bool = False,
+                 max_spot_price: float | None = 1.6,
+                 volumes: list[Any] | None = None,
+                 placement: str | None = None,
+                 price_multiplier: float | None = 1.2,
+                 tags: dict[str, str] | None = None,
+                 product_description: str = 'Linux/UNIX',
+                 subnet_id: str | list[str] | None = None,
+                 security_group_ids: list[str] | None = None,
+                 instance_profile_name: str | None = None,
+                 block_device_map: list[dict[str, Any]] | None = None,
+                 session: Any = None,
+                 instance_types: list[str] | None = None,
+                 subnet_ids: list[str] | None = None,
+                 ubuntu_ami_params: tuple[str, str] | None = None,
+                 **kwargs: Any,
+                 ) -> None:
         if volumes is None:
             volumes = []
 
@@ -81,12 +98,24 @@ class MyEC2LatentWorker(worker.EC2LatentWorker):
                 'in a VPC.  Use security_group_ids instead.')
         if not ((ami is not None) ^
                 (valid_ami_owners is not None or
-                 valid_ami_location_regex is not None)):
+                 valid_ami_location_regex is not None or
+                 ubuntu_ami_params is not None)):
             raise ValueError(
                 'You must provide either a specific ami, or one or both of '
-                'valid_ami_location_regex and valid_ami_owners')
+                'valid_ami_location_regex and valid_ami_owners, or'
+                'ubuntu_ami_params to look up a Ubuntu public AMI')
         self.ami = ami
-        if valid_ami_owners is not None:
+        if ubuntu_ami_params is not None:
+            ubuntu_release, ubuntu_arch = ubuntu_ami_params
+            if ubuntu_arch not in ['amd64', 'arm64']:
+                raise ValueError('Ubuntu AMI architecture must be either amd64 or arm64')
+            if ubuntu_release == 'jammy':
+                ebs_type = 'ebs-gp2'
+            else:
+                ebs_type = 'ebs-gp3'
+            self.ami = boto3.client('ssm').get_parameter(Name=f'/aws/service/canonical/ubuntu/server/{ubuntu_release}/stable/current/{ubuntu_arch}/hvm/{ebs_type}/ami-id')['Parameter']['Value']
+            log.msg(f"AMI for {ubuntu_release}/{ubuntu_arch}: {self.ami}")
+        elif valid_ami_owners is not None:
             if isinstance(valid_ami_owners, int):
                 valid_ami_owners = (valid_ami_owners,)
             else:
